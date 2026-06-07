@@ -1,416 +1,186 @@
 <?php
-namespace App\Http\Controllers;
-use Illuminate\Http\Request;
-use Illuminate\Routing\Redirector;
-use Illuminate\Routing\UrlGenerator;
-use App\Users;
-use App\Product;
-use App\Security_questions;
-use App\cms_email_templates;
-use App\Countries;
-use App\Helpers\CountryList;
-use Mail;
+namespace App;
+use Illuminate\Database\Eloquent\Model;
 use Session;
 
-class RegistrationController extends Controller
+class Users extends Model
 {
-    protected $url;
-    public function __construct(UrlGenerator $url)
-    {
-        $this->url = $url;
-    }
-
-    public function methodName()
-    {
-        $this->url->to('/');
-    }
+    protected $table = 'users';
+    protected $fillable = ['user_name', 'name', 'email', 'password', 'age_group', 'gender', 'country_id', 'country_code', 'contact_no', 'currency', 'city', 'activation_code', 'random_code', 'status', 'creation_date', 'updation_date', 'user_type', 'roles_id', 'social_media_id', 'subscription_type', 'forgot_pass'];
     
-    public function Register()
+    // Override the insert method to use Firebase
+    public static function insert($data)
     {
-        /*Mail::raw('Welcome to betogram', function ($message) {
-            $message->to('sumit.wgt@gmail.com')->subject('Welcome Mail');
-        });*/
         try {
-            $records = Security_questions::where('status', 1)->get();
-        } catch (\Exception $e) {
-            $records = collect([]);
-        }
-        try {
-            $get_country = Countries::get();
-        } catch (\Exception $e) {
-            $get_country = CountryList::all();
-        }
-        return view('registration')->with('records',$records)->with('get_country',$get_country);
-    }
-    
-    public function getRegister(Request $request)
-    {
-        $base_url = $this->url->to('/');
-        $activation_code = uniqid(rand(), true);
-        $random_code = uniqid(rand(), true);
-        $activation_link = $base_url.'/activation/'.$activation_code;
-
-        $verifyCaptcha = true;
-        if ($request->input('g-recaptcha-response')) {
-            $secret = '6LdugSgUAAAAAKzP2UhLpSJpabo7cwaD7-jMBTRi';
-            $verifyResponse = file_get_contents('https://www.google.com/recaptcha/api/siteverify?secret='.$secret.'&response='.$request->input('g-recaptcha-response'));
-            $responseData = json_decode($verifyResponse);
-            $verifyCaptcha = ($responseData && isset($responseData->success) && $responseData->success == 1);
-        }
-
-        if ($verifyCaptcha) {
-            $passwordHash = md5($request->input('password'));
-            $data = array(
-                'profile_id' => null,
-                'user_name' => $request->input('user_name'),
-                'name' => $request->input('name'),
-                'email' => $request->input('email'),
-                'age_group' => $request->input('age_group'),
-                'password' => $passwordHash,
-                'gender' => $request->input('gender'),
-                'country_id' => $request->input('country'),
-                'country_code' => $request->input('country_code'),
-                'contact_no' => $request->input('contact_no'),
-                'currency' => $request->input('currency'),
-                'city' => $request->input('city'),
-                'activation_code' => $activation_code,
-                'random_code' => $random_code,
-                'status' => '1',
-                'creation_date' => date("Y-m-d H:i:s"),
-                'updation_date' => date("Y-m-d H:i:s"),
-                'user_type' => 2,
-                'roles_id' => null,
-                'social_media_id' => null,
-                'subscription_type' => 0,
-                'forgot_pass' => 0
-            );
-
-            $insert_data = Users::insert($data);
-            if ($insert_data == true) {
-                // Save to Firebase
-                $this->saveUserToFirebase($data);
-
-                // Get the inserted user's ID
-                $newUser = Users::where('email', $request->input('email'))->first();
-                if ($newUser) {
-                    // Automatically log in the new user
-                    Session::put('user_id', $newUser->id);
-                }
-
-                $records = cms_email_templates::where('slug','activation_link')->get()->toArray();
-                if (!empty($records)) {
-                    $email = $request->input('email');
-                    $firstName = explode(" ",$request->input('name'));
-                    $msg = preg_replace("/&#?[a-z0-9]+;/i","",$records[0]['content']);
-                    $msg = str_replace("[user]",$firstName[0],$msg);
-                    $msg = str_replace("[confirm]",$activation_link,$msg);
-                    $data['msg'] = $msg;
-                    Mail::send('mail_template', $data, function($message) use($records,$email){
-                        $message->to($email)->subject($records[0]['subject']);
-                    });
-                }
-
-                if ($request->ajax()) {
-                    echo "success";
-                } else {
-                    return redirect(url('home'));
-                }
-            } else {
-                if ($request->ajax()) {
-                    echo "failed";
-                } else {
-                    return redirect()->back()->with('status', 'Registration failed. Please try again.');
-                }
+            $firebaseDbUrl = env('FIREBASE_DATABASE_URL');
+            if (!$firebaseDbUrl) {
+                return false;
             }
-        } else {
-            if ($request->ajax()) {
-                echo "error1";
-            } else {
-                return redirect()->back()->with('status', 'Please complete the reCAPTCHA.');
-            }
-        }
-    }
-
-    private function saveUserToFirebase($userData)
-    {
-        try {
-            $firebaseDbUrl = config('firebase.database_url');
-            $userId = md5($userData['email']);
             
-            $firebaseData = [
-                'user_id' => $userId,
-                'user_name' => $userData['user_name'],
-                'name' => $userData['name'],
-                'email' => $userData['email'],
-                'password' => $userData['password'],
-                'age_group' => $userData['age_group'],
-                'gender' => $userData['gender'],
-                'country_id' => $userData['country_id'],
-                'country_code' => $userData['country_code'],
-                'contact_no' => $userData['contact_no'],
-                'currency' => $userData['currency'],
-                'city' => $userData['city'],
-                'status' => $userData['status'],
-                'user_type' => $userData['user_type'],
-                'creation_date' => $userData['creation_date'],
-            ];
-
-            // Firebase Realtime Database REST API
+            // Generate a unique ID
+            $userId = md5($data['email']);
+            $data['id'] = $userId;
+            
+            // Store in Firebase
             $url = $firebaseDbUrl . '/users/' . $userId . '.json';
-            $context = stream_context_create([
-                'http' => [
-                    'method' => 'PUT',
-                    'header' => 'Content-Type: application/json',
-                    'content' => json_encode($firebaseData),
-                    'timeout' => 5
-                ]
-            ]);
-
-            @file_get_contents($url, false, $context);
+            $ch = curl_init($url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
+            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+            $result = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            
+            return $httpCode == 200;
+            
         } catch (\Exception $e) {
-            // Firebase save failed, but local database save succeeded
-            // Log it but don't block registration
+            return false;
         }
     }
     
-    public function accountActivation($id, Request $request)
+    // Override where method to search in Firebase
+    public static function where($column, $value, $operator = null)
     {
-        if($id == '')
-        {
-            $request->session()->flash('success','You have already verified.');
-            return redirect(url('login'));
-        }
-        $data = array(
-               'activation_code'=>'',
-               'status' => 1
-               );
-        $query = Users::where('activation_code',$id)->update($data);
-        $request->session()->flash('success', 'You have successfully verified!Please login to continue.');
-        return redirect(url('login'));
+        $query = new static;
+        $query->whereConditions = [$column => $value];
+        return $query;
     }
     
-    public function getLogin(Request $request)
-    {
-        $email = $request->input('email');
-        $password = md5($request->input('password'));
-        $user = Users::where('email', $email)->where('password', $password)->first();
-
-        if ($user) {
-            if ($user->status == 1) {
-                Session::put('user_id', $user->id);
-                $status = $user->forgot_pass;
-                $request->session()->flash('success', 'You have successfully logged in.');
-                echo $status;
-            } else {
-                $request->session()->flash('status', 'Please activate your account before logging in.');
-                echo "inactive";
-            }
-        } else {
-            $request->session()->flash('status', 'Please try again');
-            echo "failed";
-        }
-    }
+    protected $whereConditions = [];
     
-    public function userHomePage()
+    public function first()
     {
-        if(Session::get('user_id') == '')
-        {
-            return redirect(url('login'));
-        }
-        $userId = Session::get('user_id');
-        $userData = Users::find($userId);
-        return view('home',compact('userData'));
-    }
-
-    public function depositPage()
-    {
-        if(Session::get('user_id') == '')
-        {
-            return redirect(url('login'));
-        }
-        return view('deposit');
-    }
-
-    public function academyPage()
-    {
-        if(Session::get('user_id') == '')
-        {
-            return redirect(url('login'));
-        }
-        return view('academy');
-    }
-
-    public function shopPage()
-    {
-        if(Session::get('user_id') == '')
-        {
-            return redirect(url('login'));
-        }
-        return view('shop');
-    }
-
-    public function productsApi(Request $request)
-    {
-        // Try to fetch from DB, fallback to mock data
         try {
-            $products = Product::select('id', 'title', 'price', 'description as desc', 'image')->get();
-            if ($products->count() > 0) {
-                return response()->json($products);
+            $firebaseDbUrl = env('FIREBASE_DATABASE_URL');
+            if (!$firebaseDbUrl || empty($this->whereConditions)) {
+                return null;
             }
+            
+            $email = $this->whereConditions['email'] ?? null;
+            if ($email) {
+                $userId = md5($email);
+                $url = $firebaseDbUrl . '/users/' . $userId . '.json';
+                
+                $ch = curl_init($url);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+                $result = curl_exec($ch);
+                curl_close($ch);
+                
+                $userData = json_decode($result, true);
+                if ($userData) {
+                    $user = new static();
+                    foreach ($userData as $key => $value) {
+                        $user->$key = $value;
+                    }
+                    return $user;
+                }
+            }
+            return null;
+            
         } catch (\Exception $e) {
-            // DB not set up yet, use mock data
+            return null;
         }
-
-        // Mock data (always available)
-        $products = [
-            ['id' => 1, 'title' => 'Pro Betting Guide', 'price' => 29.00, 'image' => asset('assets/front_end/images/p1.png'), 'desc' => 'In-depth strategy guide for advanced bettors.'],
-            ['id' => 2, 'title' => 'Tactical Tee', 'price' => 19.00, 'image' => asset('assets/front_end/images/p2.png'), 'desc' => 'Premium cotton tee with Betogram logo.'],
-            ['id' => 3, 'title' => 'Starter Pack', 'price' => 9.99, 'image' => asset('assets/front_end/images/p3.png'), 'desc' => 'Quick start tips and tools for new users.'],
-            ['id' => 4, 'title' => 'Pro Cap', 'price' => 15.00, 'image' => asset('assets/front_end/images/p4.png'), 'desc' => 'Adjustable cap for everyday wear.'],
-            ['id' => 5, 'title' => 'Collector Poster', 'price' => 12.00, 'image' => asset('assets/front_end/images/p5.png'), 'desc' => 'High-quality poster featuring strategies.'],
-        ];
-        return response()->json($products);
-    }
-
-    public function leaderboardApi(Request $request)
-    {
-        $range = $request->get('range','week');
-
-        // Mock top 3 users
-        $top = [
-            [
-                'name' => 'Alex Morgan',
-                'avatar' => asset('assets/front_end/images/user_img.png'),
-                'level' => 'Pro',
-                'points' => 2400,
-                'win_rate' => 67,
-            ],
-            [
-                'name' => 'Jordan Smith',
-                'avatar' => asset('assets/front_end/images/user_img.png'),
-                'level' => 'Advanced',
-                'points' => 1900,
-                'win_rate' => 61,
-            ],
-            [
-                'name' => 'Sam Lee',
-                'avatar' => asset('assets/front_end/images/user_img.png'),
-                'level' => 'Pro',
-                'points' => 1700,
-                'win_rate' => 59,
-            ],
-        ];
-
-        // Mock additional users list
-        $list = [];
-        for ($i = 4; $i <= 20; $i++) {
-            $list[] = [
-                'name' => 'User ' . $i,
-                'avatar' => asset('assets/front_end/images/user_img.png'),
-                'level' => 'Member',
-                'rank' => $i,
-                'points' => rand(200, 1800),
-                'win_rate' => rand(45, 80),
-                'last_active' => rand(1, 72),
-            ];
-        }
-
-        return response()->json([
-            'range' => $range,
-            'top' => $top,
-            'list' => $list,
-        ]);
     }
     
-    public function forgotPassMail(Request $request)
+    public static function whereEmail($email)
     {
-        $data = $request->input();
-        $mailId = $data['forgotEmail'];
-        $userData = Users::where('email',$data['forgotEmail'])->get();
-        if($data['recovery_email'] == 'username')
-        {
-            $records = cms_email_templates::where('slug','recovery_username')->get()->toArray();
-            if(count($records) > 0)
-            {
-                $username = $userData[0]->user_name;
-                $msg = preg_replace("/&#?[a-z0-9]+;/i","",$records[0]['content']);
-                $msg = str_replace("[username]",$username,$msg);
-                $data['msg'] = $msg; 
-                Mail::send('mail_template', $data, function($message) use($mailId){
-                    $message->to($mailId)->subject('Recover username');
-                });
-                $request->session()->flash('success', 'Your username is sent to your registered email id, please check');
-                echo "success";
+        return static::where('email', $email);
+    }
+    
+    public static function find($id)
+    {
+        try {
+            $firebaseDbUrl = env('FIREBASE_DATABASE_URL');
+            if (!$firebaseDbUrl) {
+                return null;
             }
-        }else{
-            $records = cms_email_templates::where('slug','recovery_password')->get()->toArray();
-            if(count($records) > 0)
-            {
-                $demoPassword = 'BTG'.rand(0,1000000);
-                $msg = preg_replace("/&#?[a-z0-9]+;/i","",$records[0]['content']);
-                $msg = str_replace("[password]",$demoPassword,$msg);
-                $data['msg'] = $msg;
-                Mail::send('mail_template', $data, function($message) use($mailId){
-                    $message->to($mailId)->subject('Recover password');
-                });
-                $data = array(
-                   'password'=>md5($demoPassword),
-                   'forgot_pass' => 1
-                );
-                $update_forgot_pass = Users::where('email',$mailId)->update($data);
-                $request->session()->flash('success', 'Your password is sent to your registered email id, please check');
-                echo "success";
+            
+            // If $id is numeric, it might be from Session, find by email
+            $url = $firebaseDbUrl . '/users.json';
+            $ch = curl_init($url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+            $result = curl_exec($ch);
+            curl_close($ch);
+            
+            $users = json_decode($result, true);
+            if ($users) {
+                foreach ($users as $userData) {
+                    if (isset($userData['id']) && $userData['id'] == $id) {
+                        $user = new static();
+                        foreach ($userData as $key => $value) {
+                            $user->$key = $value;
+                        }
+                        return $user;
+                    }
+                }
             }
+            return null;
+            
+        } catch (\Exception $e) {
+            return null;
         }
-    }
-    public function logout(Request $request)
-    {
-        Session::forget('user_id');
-        $request->session()->flash('success', 'Logout Successfully');
-        return redirect(url('login'));
     }
     
-    public function change_password(Request $request)
+    public static function whereId($id)
     {
-        return view('change_password');
+        return static::find($id);
     }
     
-    public function change_password_data(Request $request)
+    public function update($data)
     {
-        $userId = Session::get('user_id');
-        $userData = Users::find($userId);
-        $usersPreviousPassword = $userData['password'];
-        
-        $postedData = $request->input();
-        $oldPassword = md5($postedData['oldPassword']);
-        $newPassword = $postedData['newPassword'];
-        $confirmPassword = $postedData['confirmPassword'];
-        
-        if($usersPreviousPassword != $oldPassword)
-        {
-            $msg = "Your old password is incorrect";
-            $status = "error";
-            $type = "status";
+        try {
+            $firebaseDbUrl = env('FIREBASE_DATABASE_URL');
+            $email = $this->email ?? Session::get('user_email');
+            if (!$firebaseDbUrl || !$email) {
+                return false;
+            }
+            
+            $userId = md5($email);
+            $url = $firebaseDbUrl . '/users/' . $userId . '.json';
+            
+            // Get existing data
+            $ch = curl_init($url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            $existing = curl_exec($ch);
+            curl_close($ch);
+            
+            $userData = json_decode($existing, true);
+            if ($userData) {
+                $userData = array_merge($userData, $data);
+            } else {
+                $userData = $data;
+            }
+            
+            // Update in Firebase
+            $ch = curl_init($url);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
+            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($userData));
+            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+            $result = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            
+            return $httpCode == 200;
+            
+        } catch (\Exception $e) {
+            return false;
         }
-        else if ($newPassword != $newPassword)
-        {
-            $msg = "Your current password doesn't match";
-            $status = "error";
-            $type = "status";
-        }
-        else
-        {
-            $updateData = array(
-               'password' => md5($newPassword),
-               'forgot_pass' => 0
-            );
-            $updateUsersData = Users::where('id',$userId)->update($updateData);
-            $msg = "You have successfully set your new password";
-            $status = "success";
-            $type = "success";
-        }
-        $request->session()->flash($type, $msg);
-        echo $status;
+    }
+    
+    public function __get($key)
+    {
+        return $this->$key ?? null;
+    }
+    
+    public function __set($key, $value)
+    {
+        $this->$key = $value;
     }
 }
 ?>
